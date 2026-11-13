@@ -1,0 +1,11 @@
+region = "us-east-1"
+
+# Rehearsals: SPOT. Real talk: ON_DEMAND so an interruption can't kill the demo.
+node_capacity_type = "SPOT"
+
+# Building images on an x86 machine instead of Apple Silicon? Use:
+# node_ami_type       = "AL2023_x86_64_STANDARD"
+# node_instance_types = ["t3a.large", "t3.large", "m5a.large"]
+
+# Teammates / CI roles that should also get cluster-admin:
+# admin_principal_arns = ["arn:aws:iam::123456789012:role/Admin"]
