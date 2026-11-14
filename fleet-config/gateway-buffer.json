@@ -1,5 +1,5 @@
 {
-  "bufferLimit": 50,
+  "bufferLimit": 200,
   "retryIntervalSeconds": 5,
   "recoveryMode": "flush-fifo"
 }
