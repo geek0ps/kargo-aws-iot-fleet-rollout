@@ -1,0 +1,7 @@
+# Terraform binds fleet-demo/verifier to the verifier IAM role through an EKS
+# Pod Identity association, so this ServiceAccount needs no annotations.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: verifier
+  namespace: fleet-demo

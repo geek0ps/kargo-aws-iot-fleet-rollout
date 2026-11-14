@@ -1,0 +1,97 @@
+# One reusable promotion: ask the rollout-bridge to create an IoT Job for the
+# Freight's commit, then poll that job until it finishes.
+#
+# The bridge does the AWS work (it has the IoT Jobs IAM role). Kargo only makes
+# two kinds of HTTP calls, so Kargo itself never needs AWS credentials.
+apiVersion: kargo.akuity.io/v1alpha1
+kind: PromotionTask
+metadata:
+  name: iot-job-rollout
+  namespace: fleet-demo
+spec:
+  vars:
+  # Required: passed in by each Stage.
+  - name: repoURL
+  - name: targetGroups # comma-separated IoT thing group names
+  # Optional: IoT Jobs rollout and abort settings, as JSON. Empty object = IoT
+  # defaults (send to every device at once, never abort early).
+  - name: rolloutConfig
+    value: "{}"
+  - name: abortConfig
+    value: "{}"
+  - name: timeoutConfig
+    value: '{"inProgressTimeoutInMinutes": 10}'
+  - name: configPath
+    value: fleet-config/gateway-buffer.json
+  - name: jobTemplatePath
+    value: fleet-config/job-template.json
+  - name: bridgeURL
+    value: http://rollout-bridge.fleet-system.svc.cluster.local:8080
+
+  steps:
+  # 1. Create the IoT Job. The bridge uses the Promotion name as an idempotency
+  #    key, so a retried request returns the job that already exists instead of
+  #    creating a second one.
+  - uses: http
+    as: create-job
+    retry:
+      timeout: 2m
+    config:
+      method: POST
+      url: ${{ vars.bridgeURL }}/jobs
+      timeout: 30s
+      headers:
+      - name: Content-Type
+        value: application/json
+      body: |
+        ${{ quote({
+          "promotion": ctx.promotion,
+          "project": ctx.project,
+          "stage": ctx.stage,
+          "freight": ctx.targetFreight.name,
+          "repoURL": vars.repoURL,
+          "revision": commitFrom(vars.repoURL).ID,
+          "configPath": vars.configPath,
+          "jobTemplatePath": vars.jobTemplatePath,
+          "targetGroups": split(vars.targetGroups, ","),
+          "rollout": fromJSON(vars.rolloutConfig),
+          "abort": fromJSON(vars.abortConfig),
+          "timeout": fromJSON(vars.timeoutConfig)
+        }) }}
+      successExpression: response.status in [200, 201]
+      # A 4xx means the request itself is wrong (bad group, missing file at
+      # that commit). Retrying won't help, so fail now. 5xx/timeouts retry.
+      failureExpression: response.status >= 400 && response.status < 500
+      errorExpression: "'bridge rejected the job: ' + string(response.body?.error ?? response.status)"
+      outputs:
+      - name: jobId
+        fromExpression: response.body.jobId
+      - name: jobArn
+        fromExpression: response.body.jobArn
+
+  # 2. Poll until the job reaches a terminal state.
+  #    The bridge collapses IoT's job + execution states into one `status`:
+  #      IN_PROGRESS  job running, or some executions not yet terminal
+  #      SUCCEEDED    job COMPLETED and every execution SUCCEEDED
+  #      FAILED       any execution FAILED / TIMED_OUT / REJECTED
+  #      CANCELED     job canceled (by hand or by the abort config)
+  #    failureExpression makes FAILED/CANCELED fail the Promotion right away
+  #    instead of polling until the retry timeout.
+  - uses: http
+    as: wait-for-job
+    retry:
+      timeout: 20m
+    config:
+      method: GET
+      url: ${{ vars.bridgeURL }}/jobs/${{ task.outputs['create-job'].jobId }}
+      timeout: 15s
+      pollInterval: 15s
+      successExpression: response.status == 200 && response.body.status == 'SUCCEEDED'
+      failureExpression: response.status == 404 || (response.status == 200 && response.body.status in ['FAILED', 'CANCELED'])
+      errorExpression: |
+        'IoT job ' + response.body.jobId + ' ended ' + response.body.status + ': ' + toJSON(response.body.processDetails)
+      outputs:
+      - name: jobId
+        fromExpression: response.body.jobId
+      - name: succeededThings
+        fromExpression: response.body.processDetails.numberOfSucceededThings

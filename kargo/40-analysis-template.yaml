@@ -1,0 +1,93 @@
+# Verification = "did the behavior change land?", not "did the job succeed?".
+#
+# The verifier Job, for every gateway in `thing-groups`:
+#   1. reads the device shadow and requires
+#      state.reported.configRevision == expected-revision   (all devices)
+#   then for `sample-per-group` devices per group ("all" = every device):
+#   2. sets shadow state.desired.offline = true and waits for the gateway to
+#      report offline
+#   3. publishes {"action":"generate","count":<txn-count>,"runId":<id>} to
+#      stores/<thing>/cmd. The gateway buffers transactions
+#      <runId>-0001 ... <runId>-<count>, dropping the oldest on overflow
+#   4. sets desired.offline = false, which makes the gateway flush its buffer
+#      to stores/<thing>/txn
+#   5. queries DynamoDB (store_id = <thing>, txn_id begins_with <runId>) until
+#      all IDs arrive or flush-timeout-seconds passes
+#   6. exits 1 if any revision is wrong or any transaction ID is missing,
+#      printing the missing count (e.g. "lab-a-01: 30/80 missing").
+#
+# With a Job metric, the measurement succeeds only if the Job exits 0.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: verify-delivery
+  namespace: fleet-demo
+spec:
+  args:
+  # Set by each Stage.
+  - name: expected-revision
+  - name: thing-groups
+  - name: sample-per-group
+    value: all
+  # Test parameters.
+  - name: txn-count
+    value: "80"
+  - name: offline-seconds
+    value: "10"
+  - name: flush-timeout-seconds
+    value: "90"
+  # Environment, filled in from Terraform outputs by scripts/kargo-apply.sh.
+  - name: aws-region
+    value: __AWS_REGION__
+  - name: iot-endpoint
+    value: __IOT_ENDPOINT__
+  - name: transactions-table
+    value: __TRANSACTIONS_TABLE__
+  metrics:
+  - name: delivery
+    count: 1
+    failureLimit: 0
+    provider:
+      job:
+        metadata:
+          labels:
+            app.kubernetes.io/name: verifier
+        spec:
+          backoffLimit: 0 # a missing txn must fail, not be retried until it passes
+          activeDeadlineSeconds: 900
+          template:
+            metadata:
+              labels:
+                app.kubernetes.io/name: verifier
+            spec:
+              serviceAccountName: verifier # Pod Identity -> verifier IAM role
+              restartPolicy: Never
+              containers:
+              - name: verifier
+                image: __VERIFIER_IMAGE__
+                imagePullPolicy: Always
+                env:
+                - name: EXPECTED_REVISION
+                  value: "{{args.expected-revision}}"
+                - name: THING_GROUPS
+                  value: "{{args.thing-groups}}"
+                - name: SAMPLE_PER_GROUP
+                  value: "{{args.sample-per-group}}"
+                - name: TXN_COUNT
+                  value: "{{args.txn-count}}"
+                - name: OFFLINE_SECONDS
+                  value: "{{args.offline-seconds}}"
+                - name: FLUSH_TIMEOUT_SECONDS
+                  value: "{{args.flush-timeout-seconds}}"
+                - name: AWS_REGION
+                  value: "{{args.aws-region}}"
+                - name: IOT_ENDPOINT
+                  value: "{{args.iot-endpoint}}"
+                - name: TRANSACTIONS_TABLE
+                  value: "{{args.transactions-table}}"
+                resources:
+                  requests:
+                    cpu: 50m
+                    memory: 64Mi
+                  limits:
+                    memory: 256Mi

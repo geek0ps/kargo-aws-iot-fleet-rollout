@@ -54,3 +54,7 @@ output "service_account_bindings" {
     verifier = "${var.kargo_project_namespace}/${var.verifier_service_account}"
   }
 }
+
+output "region" {
+  value = var.region
+}

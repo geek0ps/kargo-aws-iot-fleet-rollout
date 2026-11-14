@@ -1,0 +1,183 @@
+# lab -> pilot-model-a  \
+#                        > prod (availabilityStrategy: All)
+#    -> pilot-model-b   /
+#
+# Each Stage creates an IoT Job for its thing group(s) and then verifies
+# behavior, not just "the job succeeded". Freight is only available
+# downstream once verification passes.
+
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: lab
+  namespace: fleet-demo
+spec:
+  vars:
+  - name: repoURL
+    value: __GIT_REPO_URL__
+  requestedFreight:
+  - origin:
+      kind: Warehouse
+      name: fleet-config
+    sources:
+      direct: true
+  promotionTemplate:
+    spec:
+      steps:
+      - task:
+          name: iot-job-rollout
+        vars:
+        - name: repoURL
+          value: ${{ vars.repoURL }}
+        - name: targetGroups
+          value: lab
+  verification:
+    analysisTemplates:
+    - name: verify-delivery
+    args:
+    - name: expected-revision
+      value: ${{ commitFrom(vars.repoURL).ID }}
+    - name: thing-groups
+      value: lab
+    - name: sample-per-group
+      value: all
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: pilot-model-a
+  namespace: fleet-demo
+spec:
+  vars:
+  - name: repoURL
+    value: __GIT_REPO_URL__
+  requestedFreight:
+  - origin:
+      kind: Warehouse
+      name: fleet-config
+    sources:
+      stages:
+      - lab
+  promotionTemplate:
+    spec:
+      steps:
+      - task:
+          name: iot-job-rollout
+        vars:
+        - name: repoURL
+          value: ${{ vars.repoURL }}
+        - name: targetGroups
+          value: pilot-model-a
+  verification:
+    analysisTemplates:
+    - name: verify-delivery
+    args:
+    - name: expected-revision
+      value: ${{ commitFrom(vars.repoURL).ID }}
+    - name: thing-groups
+      value: pilot-model-a
+    - name: sample-per-group
+      value: all
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: pilot-model-b
+  namespace: fleet-demo
+spec:
+  vars:
+  - name: repoURL
+    value: __GIT_REPO_URL__
+  requestedFreight:
+  - origin:
+      kind: Warehouse
+      name: fleet-config
+    sources:
+      stages:
+      - lab
+  promotionTemplate:
+    spec:
+      steps:
+      - task:
+          name: iot-job-rollout
+        vars:
+        - name: repoURL
+          value: ${{ vars.repoURL }}
+        - name: targetGroups
+          value: pilot-model-b
+  verification:
+    analysisTemplates:
+    - name: verify-delivery
+    args:
+    - name: expected-revision
+      value: ${{ commitFrom(vars.repoURL).ID }}
+    - name: thing-groups
+      value: pilot-model-b
+    - name: sample-per-group
+      value: all
+---
+# The prod gate: with availabilityStrategy All, Freight is promotable here only
+# after it has been verified in BOTH pilots. A failure anywhere upstream means
+# prod shows no promotable Freight.
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Stage
+metadata:
+  name: prod
+  namespace: fleet-demo
+spec:
+  vars:
+  - name: repoURL
+    value: __GIT_REPO_URL__
+  requestedFreight:
+  - origin:
+      kind: Warehouse
+      name: fleet-config
+    sources:
+      stages:
+      - pilot-model-a
+      - pilot-model-b
+      availabilityStrategy: All
+  promotionTemplate:
+    spec:
+      steps:
+      - task:
+          name: iot-job-rollout
+        vars:
+        - name: repoURL
+          value: ${{ vars.repoURL }}
+        - name: targetGroups
+          value: prod-model-a,prod-model-b
+        # Kargo gates the wave; IoT Jobs controls the rate inside it.
+        # Start at 1 device/min, double after each success, cap at 4/min.
+        - name: rolloutConfig
+          value: |
+            {
+              "maximumPerMinute": 4,
+              "exponentialRate": {
+                "baseRatePerMinute": 1,
+                "incrementFactor": 2,
+                "rateIncreaseCriteria": { "numberOfSucceededThings": 1 }
+              }
+            }
+        # Cancel the whole job (devices not yet reached stay on the old
+        # config) once 20% of at least 2 executed devices fail or time out.
+        - name: abortConfig
+          value: |
+            {
+              "criteriaList": [
+                { "failureType": "FAILED",    "action": "CANCEL", "thresholdPercentage": 20, "minNumberOfExecutedThings": 2 },
+                { "failureType": "TIMED_OUT", "action": "CANCEL", "thresholdPercentage": 20, "minNumberOfExecutedThings": 2 }
+              ]
+            }
+  verification:
+    analysisTemplates:
+    - name: verify-delivery
+    args:
+    - name: expected-revision
+      value: ${{ commitFrom(vars.repoURL).ID }}
+    - name: thing-groups
+      value: prod-model-a,prod-model-b
+    # Outage test on a sample: one gateway per model, the rest just have their
+    # shadow revision checked.
+    - name: sample-per-group
+      value: "1"

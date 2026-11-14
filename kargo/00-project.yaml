@@ -1,0 +1,32 @@
+# The Project. Kargo creates the `fleet-demo` namespace from it; everything
+# else in this directory lives in that namespace.
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Project
+metadata:
+  name: fleet-demo
+---
+apiVersion: kargo.akuity.io/v1alpha1
+kind: ProjectConfig
+metadata:
+  name: fleet-demo
+  namespace: fleet-demo
+spec:
+  # Every Stage auto-promotes, so one Git commit walks the whole pipeline on its
+  # own: lab -> both pilots -> prod. The only things that stop it are a failed
+  # promotion (the IoT Job failed or was canceled) or a failed verification.
+  #
+  # For the live talk you may prefer to click prod yourself: remove `prod`
+  # from this list.
+  promotionPolicies:
+  - stageSelector:
+      name: lab
+    autoPromotionEnabled: true
+  - stageSelector:
+      name: pilot-model-a
+    autoPromotionEnabled: true
+  - stageSelector:
+      name: pilot-model-b
+    autoPromotionEnabled: true
+  - stageSelector:
+      name: prod
+    autoPromotionEnabled: true

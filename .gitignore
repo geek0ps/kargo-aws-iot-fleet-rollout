@@ -5,3 +5,5 @@
 terraform.tfvars
 .DS_Store
 .env
+kargo/secrets/*.yaml
+!kargo/secrets/*.example.yaml

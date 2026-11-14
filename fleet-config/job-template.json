@@ -1,0 +1,6 @@
+{
+  "operation": "apply-gateway-config",
+  "configRevision": "{{revision}}",
+  "configSource": "{{configPath}}",
+  "config": "{{config}}"
+}

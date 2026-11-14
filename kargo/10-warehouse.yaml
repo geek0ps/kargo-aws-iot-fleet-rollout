@@ -1,0 +1,17 @@
+# New Freight = a new commit on main that touches fleet-config/.
+# Commits elsewhere in the repo (docs, code) don't start a rollout.
+apiVersion: kargo.akuity.io/v1alpha1
+kind: Warehouse
+metadata:
+  name: fleet-config
+  namespace: fleet-demo
+spec:
+  interval: 1m
+  subscriptions:
+  - git:
+      repoURL: __GIT_REPO_URL__
+      branch: main
+      commitSelectionStrategy: NewestFromBranch
+      includePaths:
+      - fleet-config
+      discoveryLimit: 10
