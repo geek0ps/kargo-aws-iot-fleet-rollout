@@ -1,5 +1,7 @@
 # platform-lab: Kargo + AWS IoT fleet-config demo
 
+Layout: `infra/` (Terraform), `kargo/` (pipeline), `fleet-config/` (what gets promoted), `scripts/` (`up.sh`, `kargo-apply.sh`, `down.sh`).
+
 Terraform for the demo where Kargo promotes a gateway config through
 `lab → pilot-model-a / pilot-model-b → prod` using AWS IoT Jobs, and an
 AnalysisTemplate Job verifies that every transaction made during a simulated
@@ -103,8 +105,95 @@ The Terraform sets up the infrastructure and the wiring below. The gateway, brid
 
 Things the Terraform leaves out on purpose:
 
-- The GitHub repo and its read-only token. Create the Kargo git credentials Secret in the project namespace once the Project exists.
-- The Kargo Project, Warehouse and Stages.
-- The workload manifests.
+- The GitHub token. It goes in `kargo/secrets/git-credentials.yaml` (see below).
+- The Kargo pipeline. It lives in `kargo/`.
+- The manifests for the gateways, bridge and verifier.
+
+## The Kargo pipeline (`kargo/`)
+
+```
+Warehouse fleet-config  (commits to fleet-config/ on main)
+        │
+       lab ──────────┬──► pilot-model-a ──┐
+                     └──► pilot-model-b ──┴──► prod   (availabilityStrategy: All)
+```
+
+| File | What it is |
+|---|---|
+| `00-project.yaml` | The `fleet-demo` Project, plus a ProjectConfig that turns on auto-promotion for every Stage |
+| `10-warehouse.yaml` | Watches `main`. Only commits that touch `fleet-config/` produce Freight |
+| `20-promotion-task.yaml` | `iot-job-rollout`: `http` POST to the bridge to create the IoT Job, then `http` polling until the job finishes. `failureExpression` fails the promotion as soon as the job is FAILED or CANCELED |
+| `30-stages.yaml` | The four Stages. Prod passes an IoT Jobs rollout rate (1/min, doubling, max 4/min) and abort config (cancel at a 20% failure rate) |
+| `40-analysis-template.yaml` | `verify-delivery`: a Job metric. Checks the shadow revision, simulates the outage, sends 80 transactions and checks DynamoDB. Exits 1 if anything is missing |
+| `50-verifier-sa.yaml` | The `verifier` ServiceAccount. Pod Identity maps it to the verifier IAM role |
+| `secrets/git-credentials.example.yaml` | Read-only GitHub token for Kargo (`fleet-demo`) and the bridge (`fleet-system`) |
+
+Apply it:
+
+```bash
+cp kargo/secrets/git-credentials.example.yaml kargo/secrets/git-credentials.yaml   # add your token
+```
+
+```bash
+GIT_REPO_URL=https://github.com/<you>/<repo>.git ./scripts/kargo-apply.sh
+```
+
+The script fills in the placeholders (`__GIT_REPO_URL__`, `__VERIFIER_IMAGE__`, region, IoT endpoint, table) from Terraform outputs. It applies the Project first, waits for Kargo to create the namespace, then applies the rest. Set `VERIFIER_TAG` to pin a verifier image tag (the default is `latest`).
+
+### Fleet config (`fleet-config/`)
+
+- `gateway-buffer.json`: `bufferLimit`, `retryIntervalSeconds` and `recoveryMode`. The baseline is `bufferLimit: 100`.
+- `job-template.json`: the IoT job document. The bridge fills in `{{revision}}` and `{{configPath}}`, and replaces the whole `"{{config}}"` string (quotes included) with the JSON object from `gateway-buffer.json` at that commit.
+
+### rollout-bridge API (what the promotion task calls)
+
+The bridge is reached at `http://rollout-bridge.fleet-system.svc.cluster.local:8080`.
+
+`POST /jobs` takes this body:
+
+```json
+{
+  "promotion": "<Promotion name>",
+  "stage": "prod",
+  "revision": "<sha>",
+  "repoURL": "...",
+  "configPath": "...",
+  "jobTemplatePath": "...",
+  "targetGroups": ["prod-model-a", "prod-model-b"],
+  "rollout": {},
+  "abort": {},
+  "timeout": {}
+}
+```
+
+- **Response:** `200` or `201` with `{"jobId", "jobArn"}`.
+- **Idempotent:** the bridge derives the job ID from `promotion`, so the same promotion always returns the same job. IoT job IDs allow only `[a-zA-Z0-9_-]` up to 64 characters, so the bridge must sanitize the promotion name.
+- **Errors:** `4xx` fails the promotion immediately. `5xx` is retried for up to 2 minutes.
+- **Mapping to IoT:** `rollout` becomes `jobExecutionsRolloutConfig`, `abort` becomes `abortConfig` and `timeout` becomes `timeoutConfig`. `targetSelection` is `SNAPSHOT`.
+
+`GET /jobs/{jobId}` returns `{"jobId", "status", "processDetails"}`. `status` is one of:
+
+| Status | When |
+|---|---|
+| `IN_PROGRESS` | Executions are still running |
+| `SUCCEEDED` | The job is COMPLETED and every execution SUCCEEDED |
+| `FAILED` | Any execution FAILED, TIMED_OUT or REJECTED |
+| `CANCELED` | The job was canceled |
+
+Kargo polls every 15 seconds for up to 20 minutes.
+
+The bridge has to compute `status` itself. In IoT, a job is `COMPLETED` once every execution has reached a terminal state, even when some of them failed.
+
+### How the demo plays out
+
+1. **Commit `bufferLimit: 50`.** Kargo promotes it to `lab`. The IoT Job reaches SUCCEEDED and the shadow reports the new revision. Everything looks green.
+2. **Verification fails.** The test sends 80 transactions during the outage, but the buffer holds 50, so the oldest 30 are dropped. The verifier prints `lab-a-01: 30/80 missing` and exits 1. The AnalysisRun fails.
+3. **Prod is blocked.** The Freight was never verified in `lab`, so neither pilot can take it. Prod, which needs both pilots (`All`), has nothing promotable.
+4. **Commit `bufferLimit: 200`.** That's new Freight. It goes through lab, then both pilots in parallel, then prod, where IoT Jobs rolls it out at 1, 2, then 4 devices per minute.
+
+**Rollback:** promote the older Freight to the Stage again. That creates a *new* IoT Job with the old revision. You don't use `git revert`.
+
+**Half-applied job:** if the prod job is canceled partway through, some stores have the new `configRevision` in their shadow and others still have the old one. The verifier's shadow check shows exactly which.
 
 Note: the IoT certificate private keys are generated by AWS, so they end up in Terraform state. That's fine for a throwaway demo. Use a CSR flow for anything real.
+# kargo-platform-demo
