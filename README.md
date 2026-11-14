@@ -1,6 +1,6 @@
 # platform-lab: Kargo + AWS IoT fleet-config demo
 
-Layout: `infra/` (Terraform), `kargo/` (pipeline), `fleet-config/` (what gets promoted), `scripts/` (`up.sh`, `kargo-apply.sh`, `down.sh`).
+Layout: `infra/` (Terraform), `services/` (gateway-sim, rollout-bridge, verifier), `deploy/` (their manifests), `kargo/` (pipeline), `fleet-config/` (what gets promoted), `scripts/`.
 
 Terraform for the demo where Kargo promotes a gateway config through
 `lab → pilot-model-a / pilot-model-b → prod` using AWS IoT Jobs, and an
@@ -40,7 +40,7 @@ Run `scripts/down.sh` after every rehearsal.
 
 ## Usage
 
-Prerequisites: `terraform >= 1.9`, `aws` CLI with credentials, `kubectl`, `helm`.
+Prerequisites: `terraform >= 1.9`, `aws` CLI with the `labs-dev` profile, `kubectl`, `helm`, `jq`, `yq`, Docker (with buildx).
 
 ```bash
 cp infra/terraform.tfvars.example infra/terraform.tfvars   # optional
@@ -50,21 +50,23 @@ cp infra/terraform.tfvars.example infra/terraform.tfvars   # optional
 ./scripts/up.sh
 ```
 
-`up.sh` takes about 15 to 20 minutes. It runs `terraform apply`, writes your kubeconfig and prints the Kargo admin password. Then open the UI:
+`up.sh` takes about 20 minutes and does three things:
+
+1. **Infra:** `terraform apply`, then writes your kubeconfig.
+2. **Services:** `scripts/deploy-services.sh` builds the three images for arm64, pushes them to ECR, and deploys `rollout-bridge` plus one `gateway-sim` Deployment per IoT thing. The verifier image is pushed as `:latest`; Kargo runs it.
+3. **Pipeline:** `scripts/kargo-apply.sh` applies `kargo/`, using `origin` as the repo URL. Set `SKIP_KARGO=1` to stop after step 2.
+
+As soon as the pipeline is applied, the Warehouse picks up the newest `fleet-config/` commit and Kargo starts promoting it.
+
+To redeploy the services after a code change, run `./scripts/deploy-services.sh` on its own.
+
+Open the Kargo UI (log in as `admin` with the password `up.sh` prints):
 
 ```bash
 kubectl -n kargo port-forward svc/kargo-api 8443:443
 ```
 
-Go to https://localhost:8443 and log in as `admin`.
-
-Push images (the node is arm64, so builds on an Apple Silicon Mac run as-is):
-
-```bash
-REGISTRY=$(terraform -chdir=infra output -raw ecr_registry)
-aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
-docker build -t "$REGISTRY/fleet-demo/verifier:v1" ./verifier && docker push "$REGISTRY/fleet-demo/verifier:v1"
-```
+Then go to https://localhost:8443.
 
 Tear down:
 
@@ -105,9 +107,29 @@ The Terraform sets up the infrastructure and the wiring below. The gateway, brid
 
 Things the Terraform leaves out on purpose:
 
-- The GitHub token. It goes in `kargo/secrets/git-credentials.yaml` (see below).
+- The GitHub token. It goes in `kargo/secrets/git-credentials.yaml` (see below). The repo is public, so the token is optional.
 - The Kargo pipeline. It lives in `kargo/`.
-- The manifests for the gateways, bridge and verifier.
+- The services. Their code is in `services/` and their manifests in `deploy/`.
+
+## The services (`services/`)
+
+**gateway-sim** runs one pod per thing, using the AWS IoT Device SDK over MQTT with its own certificate.
+- **Jobs:** it takes queued IoT Jobs, applies `config`, reports `configRevision` to its shadow, and only then marks the job SUCCEEDED.
+- **Buffer:** a ring buffer of `bufferLimit` transactions. When it's full, the oldest entry is dropped.
+- **Outage:** shadow `desired.offline = true` makes it stop delivering and buffer instead. It stays connected for control messages.
+- **Reconnect:** when `offline` goes back to false, it waits `retryIntervalSeconds`, then flushes the buffer one message per transaction.
+
+**rollout-bridge** implements the API described below. It builds the job document from Git at the promoted commit.
+
+**verifier** is the AnalysisTemplate Job. It checks every gateway's shadow revision, then runs the outage test on the sample and checks DynamoDB.
+
+You can run the verifier from your laptop against live AWS:
+
+```bash
+AWS_PROFILE=labs-dev AWS_REGION=eu-west-2 EXPECTED_REVISION=<sha> THING_GROUPS=lab TXN_COUNT=80 \
+IOT_ENDPOINT=$(terraform -chdir=infra output -raw iot_endpoint) TRANSACTIONS_TABLE=fleet-demo-transactions \
+python services/verifier/verifier.py
+```
 
 ## The Kargo pipeline (`kargo/`)
 

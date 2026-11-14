@@ -1,4 +1,4 @@
-region = "us-east-1"
+region = "eu-west-2"
 
 # Rehearsals: SPOT. Real talk: ON_DEMAND so an interruption can't kill the demo.
 node_capacity_type = "SPOT"
@@ -9,3 +9,6 @@ node_capacity_type = "SPOT"
 
 # Teammates / CI roles that should also get cluster-admin:
 # admin_principal_arns = ["arn:aws:iam::123456789012:role/Admin"]
+
+# AWS CLI profile for Terraform and for kubectl/helm auth (default: labs-dev).
+# aws_profile = "labs-dev"

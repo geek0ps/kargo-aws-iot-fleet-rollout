@@ -38,11 +38,11 @@ for _ in $(seq 1 60); do
 done
 
 creds="$root/kargo/secrets/git-credentials.yaml"
-if [[ -f "$creds" ]]; then
+if [[ -f "$creds" ]] && ! grep -q REPLACE_ME "$creds"; then
   render "$creds" "$out/git-credentials.yaml"
   kubectl apply -f "$out/git-credentials.yaml"
 else
-  echo "WARNING: $creds not found; Kargo can only read a public repo." >&2
+  echo "NOTE: no token in $creds; Kargo will read the repo anonymously (public repos only)." >&2
 fi
 
 kubectl apply -f "$out"

@@ -1,0 +1,63 @@
+# Pod Identity maps fleet-system/rollout-bridge to the bridge IAM role.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rollout-bridge
+  namespace: fleet-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rollout-bridge
+  namespace: fleet-system
+  labels:
+    app.kubernetes.io/name: rollout-bridge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rollout-bridge
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rollout-bridge
+    spec:
+      serviceAccountName: rollout-bridge
+      containers:
+      - name: bridge
+        image: __BRIDGE_IMAGE__
+        ports:
+        - name: http
+          containerPort: 8080
+        env:
+        - name: AWS_REGION
+          valueFrom:
+            configMapKeyRef: { name: fleet-env, key: AWS_REGION }
+        - name: THING_GROUPS_JSON
+          valueFrom:
+            configMapKeyRef: { name: fleet-env, key: thing-groups.json }
+        - name: GITHUB_TOKEN # optional: a public repo works without it (60 req/h)
+          valueFrom:
+            secretKeyRef: { name: fleet-repo, key: token, optional: true }
+        readinessProbe:
+          httpGet: { path: /healthz, port: http }
+          periodSeconds: 5
+        livenessProbe:
+          httpGet: { path: /healthz, port: http }
+          periodSeconds: 20
+        resources:
+          requests: { cpu: 20m, memory: 64Mi }
+          limits: { memory: 192Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rollout-bridge
+  namespace: fleet-system
+spec:
+  selector:
+    app.kubernetes.io/name: rollout-bridge
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http

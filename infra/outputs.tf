@@ -7,7 +7,7 @@ output "kubernetes_version" {
 }
 
 output "kubeconfig_command" {
-  value = "aws eks update-kubeconfig --region ${var.region} --name ${aws_eks_cluster.this.name}"
+  value = "aws eks update-kubeconfig --region ${var.region} --name ${aws_eks_cluster.this.name} --profile ${var.aws_profile}"
 }
 
 output "kargo_ui" {
@@ -57,4 +57,12 @@ output "service_account_bindings" {
 
 output "region" {
   value = var.region
+}
+
+output "aws_profile" {
+  value = var.aws_profile
+}
+
+output "gateways" {
+  value = var.gateways
 }

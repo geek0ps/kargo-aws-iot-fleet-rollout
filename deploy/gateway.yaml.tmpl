@@ -1,0 +1,51 @@
+# One Deployment per simulated gateway (rendered by scripts/deploy-services.sh).
+# replicas must stay 1: two pods with the same client ID would kick each other
+# off IoT Core.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gw-__THING__
+  namespace: gateways
+  labels:
+    app.kubernetes.io/name: gateway-sim
+    fleet.demo/thing-name: __THING__
+    fleet.demo/model: __MODEL__
+    fleet.demo/group: __GROUP__
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      fleet.demo/thing-name: __THING__
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gateway-sim
+        fleet.demo/thing-name: __THING__
+        fleet.demo/model: __MODEL__
+        fleet.demo/group: __GROUP__
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 10
+      containers:
+      - name: gateway
+        image: __GATEWAY_IMAGE__
+        env:
+        - name: THING_NAME
+          value: __THING__
+        - name: IOT_ENDPOINT
+          valueFrom:
+            configMapKeyRef: { name: fleet-env, key: IOT_ENDPOINT }
+        volumeMounts:
+        - name: certs
+          mountPath: /certs
+          readOnly: true
+        resources:
+          requests: { cpu: 10m, memory: 48Mi }
+          limits: { memory: 128Mi }
+      volumes:
+      - name: certs
+        secret:
+          secretName: gw-__THING__
+          defaultMode: 0444

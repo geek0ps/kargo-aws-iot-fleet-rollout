@@ -7,7 +7,13 @@ variable "name" {
 variable "region" {
   description = "AWS region."
   type        = string
-  default     = "us-east-1"
+  default     = "eu-west-2"
+}
+
+variable "aws_profile" {
+  description = "AWS CLI profile used by Terraform and by `aws eks get-token` for the Kubernetes/Helm providers."
+  type        = string
+  default     = "labs-dev"
 }
 
 variable "vpc_cidr" {
