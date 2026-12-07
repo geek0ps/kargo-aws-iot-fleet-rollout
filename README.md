@@ -1,11 +1,37 @@
-# platform-lab: Kargo + AWS IoT fleet-config demo
+# Kargo + AWS IoT: GitOps rollouts to an IoT device fleet
 
-Layout: `infra/` (Terraform), `services/` (gateway-sim, rollout-bridge, verifier), `deploy/` (their manifests), `kargo/` (pipeline), `fleet-config/` (what gets promoted), `scripts/`.
+Progressive delivery for IoT device config on AWS. [Kargo](https://kargo.io) running on **Amazon EKS** promotes a gateway config from Git through `lab → pilot-model-a / pilot-model-b → prod`, and each promotion is delivered to devices as an **AWS IoT Jobs** rollout. Before a config moves to the next stage, a verifier simulates a store outage and checks in **Amazon DynamoDB** that no transaction was lost.
 
-Terraform for the demo where Kargo promotes a gateway config through
-`lab → pilot-model-a / pilot-model-b → prod` using AWS IoT Jobs, and an
-AnalysisTemplate Job verifies that every transaction made during a simulated
-outage reached DynamoDB.
+Everything is Terraform, and it costs about $3/day while it's up.
+
+![Architecture: Kargo on Amazon EKS promotes fleet config through AWS IoT Jobs to 9 IoT things, with delivery verified in DynamoDB](images/architecture.svg)
+
+1. A commit to `fleet-config/` on `main` becomes new Freight in the Kargo Warehouse.
+2. The Stage's promotion calls `rollout-bridge` over HTTP.
+3. The bridge creates an **IoT Job** targeting the Stage's **thing group**, authenticated with **EKS Pod Identity** (no access keys).
+4. Each gateway receives the job over **MQTT** with its own **X.509 certificate**, applies it and reports the new revision to its **Device Shadow**. Transactions are published to `stores/<thing>/txn`.
+5. An **IoT rule** writes each transaction to **DynamoDB**.
+6. Kargo runs the `verify-delivery` AnalysisTemplate as a Kubernetes Job.
+7. The verifier checks every shadow, takes a store offline through its shadow, sends 80 transactions and counts them in DynamoDB. If any are missing, the Freight stops there.
+
+## AWS services used
+
+| Service | What it does here | Why this choice |
+|---|---|---|
+| **Amazon EKS** | Runs Kargo, the bridge, the verifier and the 9 simulated gateways | Standard support only (`upgrade_policy = STANDARD`), so the cluster never bills extended support |
+| **Amazon EC2** (Graviton, spot) | One `t4g.large` spot node | arm64 spot is about $0.02/h; images are built for arm64 |
+| **EKS Pod Identity** | IAM roles for `rollout-bridge` and `verifier` | No access keys and no OIDC provider to manage, unlike IRSA |
+| **AWS IoT Core**: Jobs, thing groups, thing types | Delivers config to devices, one thing group per Kargo Stage | Jobs have staged rollout rates and abort thresholds built in |
+| **AWS IoT Core**: MQTT, certificates, policy | Device connectivity, an X.509 cert per thing | One policy for all devices, scoped with `${iot:Connection.Thing.ThingName}` so a device can only touch its own topics |
+| **AWS IoT Device Shadow** | Reports `configRevision`, drives the simulated outage | Gives the verifier the state of every device without talking to it directly |
+| **AWS IoT rules** | `stores/+/txn` → DynamoDB, errors → CloudWatch Logs | Serverless ingest, no consumer to run |
+| **Amazon DynamoDB** | Record of every delivered transaction | On-demand, so it's $0 when idle; TTL cleans up test data |
+| **Amazon ECR** | Images for the three services | Lifecycle policy keeps the last 5 |
+| **Amazon VPC** | 2 public subnets across 2 AZs | No NAT gateway, which would cost more than the node |
+| **AWS IAM** | Cluster, node and workload roles | Each workload role is least-privilege, scoped to IoT and DynamoDB ARNs (see [Contract for the workloads](#contract-for-the-workloads)) |
+| **Amazon CloudWatch Logs** | IoT rule error action | Failed writes to DynamoDB don't disappear silently |
+
+Repo layout: `infra/` (Terraform), `services/` (gateway-sim, rollout-bridge, verifier), `deploy/` (their manifests), `kargo/` (pipeline), `fleet-config/` (what gets promoted), `scripts/`.
 
 ## What `infra/` creates
 
